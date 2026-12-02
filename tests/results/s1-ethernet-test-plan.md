@@ -55,3 +55,4 @@ Gateway: 192.168.x.x
 DNS server: 192.168.x.x
 Hardware status: W5500 detected
 Link status: Link active
+```

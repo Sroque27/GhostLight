@@ -2,7 +2,8 @@
 #include "LoRaWan_APP.h"
 
 // Ghost Light H1 Handheld
-// Sends numbered packets and waits for matching B1 acknowledgments.
+// Press the onboard PRG/USER button to send one numbered packet.
+// H1 then waits for a matching acknowledgment from B1.
 
 #define RF_FREQUENCY 915000000
 #define TX_OUTPUT_POWER 5
@@ -15,11 +16,13 @@
 #define LORA_FIXED_LENGTH_PAYLOAD false
 #define LORA_IQ_INVERSION false
 
+#define USER_BUTTON_PIN 0
+
 #define RECEIVE_BUFFER_SIZE 64
 #define TRANSMIT_BUFFER_SIZE 128
 
 #define ACK_TIMEOUT_MS 2000
-#define SEND_INTERVAL_MS 1000
+#define BUTTON_DEBOUNCE_MS 50
 
 static RadioEvents_t radioEvents;
 
@@ -27,14 +30,14 @@ char receiveBuffer[RECEIVE_BUFFER_SIZE];
 char transmitBuffer[TRANSMIT_BUFFER_SIZE];
 
 enum RadioState {
-  STATE_WAIT_TO_SEND,
+  STATE_READY,
   STATE_SEND_PACKET,
   STATE_TRANSMITTING,
   STATE_START_ACK_RECEIVE,
   STATE_WAITING_FOR_ACK
 };
 
-RadioState radioState = STATE_WAIT_TO_SEND;
+RadioState radioState = STATE_READY;
 
 uint32_t sequenceNumber = 1;
 uint32_t expectedAckSequence = 0;
@@ -44,7 +47,9 @@ uint32_t acknowledgmentsReceived = 0;
 uint32_t acknowledgmentTimeouts = 0;
 uint32_t invalidAcknowledgments = 0;
 
-unsigned long nextSendTime = 0;
+bool previousButtonReading = HIGH;
+bool stableButtonState = HIGH;
+unsigned long lastButtonChangeTime = 0;
 
 int16_t acknowledgmentRssi = 0;
 int8_t acknowledgmentSnr = 0;
@@ -99,11 +104,7 @@ void printStatistics() {
   Serial.println(invalidAcknowledgments);
 
   Serial.println("-------------------------------");
-}
-
-void scheduleNextPacket() {
-  nextSendTime = millis() + SEND_INTERVAL_MS;
-  radioState = STATE_WAIT_TO_SEND;
+  Serial.println("Press PRG/USER to send another packet.");
 }
 
 void onTransmitDone() {
@@ -125,7 +126,7 @@ void onTransmitTimeout() {
   acknowledgmentTimeouts++;
 
   printStatistics();
-  scheduleNextPacket();
+  radioState = STATE_READY;
 }
 
 void onReceiveDone(
@@ -185,7 +186,7 @@ void onReceiveDone(
   }
 
   printStatistics();
-  scheduleNextPacket();
+  radioState = STATE_READY;
 }
 
 void onReceiveTimeout() {
@@ -198,7 +199,7 @@ void onReceiveTimeout() {
   Serial.println(expectedAckSequence);
 
   printStatistics();
-  scheduleNextPacket();
+  radioState = STATE_READY;
 }
 
 void onReceiveError() {
@@ -210,17 +211,41 @@ void onReceiveError() {
   Serial.println("Acknowledgment receive error.");
 
   printStatistics();
-  scheduleNextPacket();
+  radioState = STATE_READY;
+}
+
+bool buttonWasPressed() {
+  bool currentReading = digitalRead(USER_BUTTON_PIN);
+
+  if (currentReading != previousButtonReading) {
+    lastButtonChangeTime = millis();
+    previousButtonReading = currentReading;
+  }
+
+  if (
+    millis() - lastButtonChangeTime >= BUTTON_DEBOUNCE_MS &&
+    currentReading != stableButtonState
+  ) {
+    stableButtonState = currentReading;
+
+    if (stableButtonState == LOW) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 void setup() {
   Serial.begin(115200);
   delay(1000);
 
+  pinMode(USER_BUTTON_PIN, INPUT_PULLUP);
+
   Serial.println();
   Serial.println("================================");
   Serial.println("Ghost Light H1 Handheld");
-  Serial.println("Transmitter and acknowledgment mode");
+  Serial.println("Button-triggered acknowledgment mode");
   Serial.println("Frequency: 915 MHz");
   Serial.println("================================");
 
@@ -269,20 +294,20 @@ void setup() {
   );
 
   Serial.println("H1 configuration complete.");
-
-  nextSendTime = millis() + 1000;
+  Serial.println("Press PRG/USER to send one packet.");
 }
 
 void loop() {
   Radio.IrqProcess();
 
-  switch (radioState) {
-    case STATE_WAIT_TO_SEND:
-      if (millis() >= nextSendTime) {
-        radioState = STATE_SEND_PACKET;
-      }
-      break;
+  if (
+    radioState == STATE_READY &&
+    buttonWasPressed()
+  ) {
+    radioState = STATE_SEND_PACKET;
+  }
 
+  switch (radioState) {
     case STATE_SEND_PACKET:
       expectedAckSequence = sequenceNumber;
 
@@ -294,7 +319,7 @@ void loop() {
       );
 
       Serial.println();
-      Serial.print("Sending packet: ");
+      Serial.print("Button pressed. Sending packet: ");
       Serial.println(transmitBuffer);
 
       radioState = STATE_TRANSMITTING;
@@ -312,6 +337,7 @@ void loop() {
       Radio.Rx(ACK_TIMEOUT_MS);
       break;
 
+    case STATE_READY:
     case STATE_TRANSMITTING:
     case STATE_WAITING_FOR_ACK:
       break;
